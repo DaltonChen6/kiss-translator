@@ -1,0 +1,1166 @@
+diff -ruN '--exclude=.git' '--exclude=node_modules' '--exclude=.env' '--exclude=build' '--exclude=tmp' a/src/config/i18n.js b/src/config/i18n.js
+--- a/src/config/i18n.js	2026-12-22 22:06:43.876454935 +0800
++++ b/src/config/i18n.js	2026-12-22 23:55:24.516452447 +0800
+@@ -5851,6 +5851,8 @@
+     ko: `길게 눌러 2배속 시 어둡게 하지 않기 (모바일)`,
+     tr: `Basılı tutunca 2x karartma yok (mobil)`,
+     vi: "Không làm tối khi giữ để 2x (di động)",
++    ru: `Не затемнять при удержании для 2x (мобильная версия)`,
++    ar: `عدم التعتيم عند الضغط المطوّل لتشغيل 2x (الجوال)`,
+   },
+   ai_context_analyzing: {
+     zh: `AI正在分析视频内容...`,
+@@ -5871,13 +5873,13 @@
+     vi: "Độ dài đoạn xử lý AI (200-20000)",
+   },
+   subtitle_helper_1: {
+-    zh: `1、目前仅支持Youtube桌面网站。`,
+-    en: `1. Currently only supports Youtube desktop website.`,
+-    zh_TW: `1.目前僅支援Youtube桌面網站，且僅支援瀏覽器擴充功能。`,
+-    ja: `1. 現在、Youtubeのデスクトップサイトのみサポートしています。`,
+-    ko: `1. 현재 Youtube 데스크톱 웹사이트만 지원합니다.`,
+-    tr: `1. Şu anda yalnızca Youtube masaüstü web sitesini desteklemektedir.`,
+-    vi: "1. Currently only supports Youtube desktop website.",
++    zh: `1、支持 Youtube 桌面网站与手机版 m.youtube.com。`,
++    en: `1. Supports the Youtube desktop website and the mobile m.youtube.com site.`,
++    zh_TW: `1.支援 Youtube 桌面網站與手機版 m.youtube.com，且僅支援瀏覽器擴充功能。`,
++    ja: `1. Youtube のデスクトップサイトとモバイル版 m.youtube.com に対応しています。`,
++    ko: `1. Youtube 데스크톱 웹사이트와 모바일 m.youtube.com을 지원합니다.`,
++    tr: `1. Youtube masaüstü web sitesini ve mobil m.youtube.com sitesini destekler.`,
++    vi: "1. Hỗ trợ trang Youtube trên máy tính và trang di động m.youtube.com.",
+   },
+   subtitle_helper_2: {
+     zh: `2、插件内置基础的字幕合并、断句算法，可满足大部分情况。`,
+diff -ruN '--exclude=.git' '--exclude=node_modules' '--exclude=.env' '--exclude=build' '--exclude=tmp' a/src/config/setting.js b/src/config/setting.js
+--- a/src/config/setting.js	2026-12-22 22:06:43.880454935 +0800
++++ b/src/config/setting.js	2026-12-22 21:09:59.216456233 +0800
+@@ -230,7 +230,7 @@
+   rememberPosition: false, // 是否记住字幕拖动后的相对位置
+   positionRatio: 0.05, // 字幕底边相对播放器高度的比例
+   aiContextSlug: "-", // 是否为字幕启用智能上下文，以获取更好的代词翻译效果
+-  hold2xNoDim: true, // 手机版长按 2 倍速时是否隐藏控制层压暗、只留 2x 标志（默认开，用户要求；已手动关的用户存档为 false，保持关）
++  hold2xNoDim: false, // 手机版长按 2 倍速时是否隐藏控制层压暗、只留 2x 标志（默认关闭，需用户主动开启）
+   segPromptMode: PROMPT_MODE_FOLLOW_API, // AI 断句提示词来源：接口默认或指定 subtitle prompt
+   segPromptSlug: DEFAULT_SUBTITLE_PROMPT_SLUG, // 指定的 subtitle prompt slug，仅在指定提示词模式下生效
+   summaryApiSlug: "-", // 视频总结服务 ("-" 表示禁用)
+diff -ruN '--exclude=.git' '--exclude=node_modules' '--exclude=.env' '--exclude=build' '--exclude=tmp' a/src/injectors/youtubeBridge.js b/src/injectors/youtubeBridge.js
+--- a/src/injectors/youtubeBridge.js	2026-12-22 22:06:43.916454935 +0800
++++ b/src/injectors/youtubeBridge.js	2026-12-22 21:34:32.912455671 +0800
+@@ -204,6 +204,21 @@
+     }
+     return document.querySelector("video")?.parentElement || null;
+   };
++  // 与字幕 UI 保持同一组 CC 选择器；桥接脚本会被序列化进页面，不能引用模块作用域常量。
++  const CC_BUTTON_SELECTOR =
++    'button.ytp-subtitles-button, button.ytmClosedCaptioningButtonButton, button[aria-label*="Subtitles/CC" i], button[aria-label*="字幕"], button[aria-label*="Captions" i]';
++  // 手机版 CC 在播放器的兄弟控制栏里，桌面 Shorts 仍只在播放器内部查。
++  const findCcButton = (p) => {
++    if (!p) return null;
++    const own = p.querySelector?.(CC_BUTTON_SELECTOR);
++    if (own) return own;
++    if (window.location.hostname !== "m.youtube.com") return null;
++    for (let node = p.parentElement; node; node = node.parentElement) {
++      if (node.matches?.("#player-container-id, .player-container, ytm-watch"))
++        return node.querySelector(CC_BUTTON_SELECTOR);
++    }
++    return null;
++  };
+   const extract = (text) => {
+     const marker = text.indexOf("ytInitialPlayerResponse"),
+       start = marker < 0 ? -1 : text.indexOf("{", marker);
+@@ -304,10 +319,7 @@
+       ready: currentPlayer && response?.videoDetails?.videoId === id(),
+       paused: p?.querySelector("video")?.paused ?? true,
+       isAd: !!p?.matches(".ad-showing, .ad-interrupting"),
+-      ccEnabled:
+-        p
+-          ?.querySelector(".ytp-subtitles-button")
+-          ?.getAttribute("aria-pressed") === "true",
++      ccEnabled: findCcButton(p)?.getAttribute("aria-pressed") === "true",
+       captures: Array.from(cache.values())
+         .filter((c) => Date.now() - c.at < 60000)
+         .map(({ url, response }) => ({ url, response })),
+@@ -371,7 +383,7 @@
+         };
+       } else if (action === "refresh") {
+         const p = player(),
+-          cc = p?.querySelector(".ytp-subtitles-button");
++          cc = findCcButton(p);
+         if (cc?.getAttribute("aria-pressed") === "false") cc.click();
+         else call(p, "setOption", "captions", "reload", true);
+         result = snapshot();
+diff -ruN '--exclude=.git' '--exclude=node_modules' '--exclude=.env' '--exclude=build' '--exclude=tmp' a/src/injectors/youtubeBridge.test.js b/src/injectors/youtubeBridge.test.js
+--- a/src/injectors/youtubeBridge.test.js	2026-12-22 22:06:43.916454935 +0800
++++ b/src/injectors/youtubeBridge.test.js	2026-12-22 21:42:02.476455500 +0800
+@@ -263,3 +263,48 @@
+   const response = await request("snapshot", {}, null);
+   expect(response).toMatchObject({ type: "response", requestId: "snapshot" });
+ });
++
++test("reads mobile CC state and clicks the sibling control-bar button on refresh", async () => {
++  const original = window.location;
++  Object.defineProperty(window, "location", {
++    configurable: true,
++    writable: true,
++    value: new URL("https://m.youtube.com/watch?v=one"),
++  });
++  try {
++    document.body.innerHTML = `
++      <div id="player-container-id" class="player-container">
++        <div id="player"><div class="html5-video-player"><video></video></div></div>
++        <div id="player-control-container">
++          <ytm-closed-captions-toggle-button>
++            <button class="ytmClosedCaptioningButtonButton" aria-pressed="false" aria-label="Subtitles/CC turned off"></button>
++          </ytm-closed-captions-toggle-button>
++        </div>
++      </div>`;
++    const player = document.querySelector(".html5-video-player");
++    player.getPlayerResponse = () => ({
++      videoDetails: { videoId: "one" },
++      captions: {
++        playerCaptionsTracklistRenderer: {
++          captionTracks: [{ baseUrl: url, languageCode: "en" }],
++        },
++      },
++    });
++    const cc = document.querySelector(".ytmClosedCaptioningButtonButton");
++    cc.addEventListener("click", () => cc.setAttribute("aria-pressed", "true"));
++    installYoutubeBridge();
++
++    const before = await request("snapshot");
++    expect(before.result.ccEnabled).toBe(false);
++
++    const refreshed = await request("refresh");
++    expect(cc.getAttribute("aria-pressed")).toBe("true");
++    expect(refreshed.result.ccEnabled).toBe(true);
++  } finally {
++    Object.defineProperty(window, "location", {
++      configurable: true,
++      writable: true,
++      value: original,
++    });
++  }
++});
+diff -ruN '--exclude=.git' '--exclude=node_modules' '--exclude=.env' '--exclude=build' '--exclude=tmp' a/src/libs/youtubeBridgeRegistration.js b/src/libs/youtubeBridgeRegistration.js
+--- a/src/libs/youtubeBridgeRegistration.js	2026-12-22 22:06:43.972454935 +0800
++++ b/src/libs/youtubeBridgeRegistration.js	2026-12-22 21:42:02.508455500 +0800
+@@ -30,7 +30,7 @@
+       }
+       const definition = {
+         id: ID,
+-        matches: ["https://www.youtube.com/*"],
++        matches: ["https://www.youtube.com/*", "https://m.youtube.com/*"],
+         js: [
+           client === CLIENT_FIREFOX
+             ? "subtitle-bootstrap.js"
+diff -ruN '--exclude=.git' '--exclude=node_modules' '--exclude=.env' '--exclude=build' '--exclude=tmp' a/src/libs/youtubeBridgeRegistration.test.js b/src/libs/youtubeBridgeRegistration.test.js
+--- a/src/libs/youtubeBridgeRegistration.test.js	2026-12-22 22:06:43.972454935 +0800
++++ b/src/libs/youtubeBridgeRegistration.test.js	2026-12-22 21:42:02.540455500 +0800
+@@ -15,7 +15,7 @@
+ const id = "kiss-youtube-subtitle-bridge";
+ const definition = {
+   id,
+-  matches: ["https://www.youtube.com/*"],
++  matches: ["https://www.youtube.com/*", "https://m.youtube.com/*"],
+   js: ["injector-subtitle.js"],
+   runAt: "document_start",
+   allFrames: false,
+@@ -40,7 +40,7 @@
+ });
+ 
+ test.each(["chrome", "edge"])(
+-  "%s registers only the top www.youtube.com frame at document_start",
++  "%s registers top-level www and m.youtube.com frames at document_start",
+   async (client) => {
+     process.env.REACT_APP_CLIENT = client;
+     await expect(ensureYoutubeBridgeRegistered()).resolves.toBe(true);
+diff -ruN '--exclude=.git' '--exclude=node_modules' '--exclude=.env' '--exclude=build' '--exclude=tmp' a/src/subtitle/YouTubeCaptionProvider.js b/src/subtitle/YouTubeCaptionProvider.js
+--- a/src/subtitle/YouTubeCaptionProvider.js	2026-12-22 22:06:44.024454935 +0800
++++ b/src/subtitle/YouTubeCaptionProvider.js	2026-12-22 21:49:17.228455334 +0800
+@@ -48,7 +48,7 @@
+ import {
+   CONTROLS_SELECTOR,
+   YT_AD_SELECTOR,
+-  YT_SUBTITLE_BUTTON_SELECTOR,
++  findYoutubeCcButton,
+   YouTubePlayerUi,
+ } from "./youtubePlayerUi.js";
+ 
+@@ -534,14 +534,15 @@
+       const ads = player.querySelector(YT_AD_SELECTOR);
+       if (ads) this.#moAds(ads);
+     }
+-    // 手机版没有桌面控制栏，KISS 标志直接浮在播放器上（同 Shorts 做法）。
++    // 手机版和桌面 Shorts 都没有桌面版右侧控制栏；UI 会再按 hostname
++    // 判断哪些是移动端、哪些是桌面 Shorts，避免 Shorts 走移动端查找。
+     const controls =
+       player.querySelector(CONTROLS_SELECTOR) ||
+       (window.location.pathname.startsWith("/shorts/") || isMobileYoutube()
+         ? player
+         : null);
+     this.#playerUi.injectToggleButton(controls);
+-    const cc = player.querySelector(YT_SUBTITLE_BUTTON_SELECTOR);
++    const cc = findYoutubeCcButton(player);
+     if (cc !== this.#boundCc) {
+       this.#boundCc = cc;
+       this.#lastCc = this.#readCcPressed(cc);
+@@ -813,7 +814,7 @@
+     this.#playerUi.resetTaskFeedback();
+     this.#ccBlocked = false;
+     if (enableCc) {
+-      this.#boundPlayer?.querySelector(YT_SUBTITLE_BUTTON_SELECTOR)?.click();
++      findYoutubeCcButton(this.#boundPlayer)?.click();
+     }
+     const version = ++this.#acquisitionVersion;
+     const videoId = this.#videoId;
+@@ -1015,9 +1016,7 @@
+    * @returns {boolean} 开启返回 true，未开启或找不到按钮返回 false。
+    */
+   #isYtSubtitleEnabled() {
+-    const ytSubtitleBtn = this.#boundPlayer?.querySelector(
+-      YT_SUBTITLE_BUTTON_SELECTOR
+-    );
++    const ytSubtitleBtn = findYoutubeCcButton(this.#boundPlayer);
+     return (
+       !this.#ccBlocked &&
+       (!ytSubtitleBtn ||
+@@ -1261,11 +1260,15 @@
+       this.#playerUi.hideNotification();
+     } else if (name === "hideSubtitleButton") {
+       if (value === true) {
+-        this.#playerUi.removeToggleButton();
++        // 只隐藏按钮，不停止手机版长按 2x 不压暗。
++        this.#playerUi.removeToggleButton({ keepHold: true });
+       } else {
+         this.#playerUi.injectToggleButton(
+           document.querySelector(CONTROLS_SELECTOR) ||
+-            (isMobileYoutube() ? activeYoutubePlayer() : null)
++            (isMobileYoutube() ||
++            window.location.pathname.startsWith("/shorts/")
++              ? activeYoutubePlayer()
++              : null)
+         );
+       }
+     }
+diff -ruN '--exclude=.git' '--exclude=node_modules' '--exclude=.env' '--exclude=build' '--exclude=tmp' a/src/subtitle/YouTubeCaptionProvider.test.js b/src/subtitle/YouTubeCaptionProvider.test.js
+--- a/src/subtitle/YouTubeCaptionProvider.test.js	2026-12-22 22:06:44.024454935 +0800
++++ b/src/subtitle/YouTubeCaptionProvider.test.js	2026-12-22 21:53:17.428455242 +0800
+@@ -154,6 +154,8 @@
+   VIDEO_SELECTOR: "video",
+   YT_AD_SELECTOR: ".ad",
+   YT_SUBTITLE_BUTTON_SELECTOR: ".ytp-subtitles-button",
++  findYoutubeCcButton: (...args) =>
++    jest.requireActual("./youtubePlayerUi.js").findYoutubeCcButton(...args),
+   waitForElement: jest.fn(),
+   YouTubePlayerUi: class {
+     constructor(options) {
+@@ -1612,6 +1614,47 @@
+     expect(props().acquisition.phase).toBe("ready");
+   });
+ 
++  test("mobile: finds the CC button in the sibling control bar and respects its off state", async () => {
++    const original = window.location;
++    Object.defineProperty(window, "location", {
++      configurable: true,
++      writable: true,
++      value: new URL("https://m.youtube.com/watch?v=video-1"),
++    });
++    try {
++      document.body.innerHTML = `
++        <div id="player-container-id" class="player-container">
++          <div id="player"><div class="html5-video-player"><video></video></div></div>
++          <div id="player-control-container">
++            <button class="ytmClosedCaptioningButtonButton" aria-pressed="false" aria-label="Subtitles/CC turned off"></button>
++          </div>
++        </div>`;
++      create();
++      await act(async () => flushPromises());
++      expect(mockAcquire).not.toHaveBeenCalled();
++      expect(props().acquisition.phase).toBe("idle");
++      const cc = document.querySelector(".ytmClosedCaptioningButtonButton");
++      cc.setAttribute("aria-pressed", "true");
++      await act(async () => flushPromises());
++      expect(mockAcquire).toHaveBeenCalledTimes(1);
++      expect(props().acquisition.phase).toBe("ready");
++    } finally {
++      Object.defineProperty(window, "location", {
++        configurable: true,
++        writable: true,
++        value: original,
++      });
++    }
++  });
++
++  test("hiding the subtitle button keeps the mobile hold-to-2x listener alive", async () => {
++    create();
++    await act(async () => flushPromises());
++    const ui = mockUiInstances.at(-1);
++    provider.updateSetting({ name: "hideSubtitleButton", value: true });
++    expect(ui.removeToggleButton).toHaveBeenCalledWith({ keepHold: true });
++  });
++
+   test("stops an acquisition which started before the CC button appeared", async () => {
+     document.body.innerHTML =
+       '<div id="movie_player"><video></video><div class="ytp-right-controls"></div></div>';
+diff -ruN '--exclude=.git' '--exclude=node_modules' '--exclude=.env' '--exclude=build' '--exclude=tmp' a/src/subtitle/asr/cacheBackground.js b/src/subtitle/asr/cacheBackground.js
+--- a/src/subtitle/asr/cacheBackground.js	2026-12-22 22:06:44.028454935 +0800
++++ b/src/subtitle/asr/cacheBackground.js	2026-12-22 21:34:52.000455664 +0800
+@@ -7,14 +7,20 @@
+ import { ASR_CACHE_PORT } from "./cacheBridge";
+ import { AsrCacheStore, mediaIdentity } from "./cacheStore";
+ 
++// 手机版与桌面版共用 ASR 缓存；两边的 sender/tab URL 都要放行。
++const YOUTUBE_ORIGINS = new Set([
++  "https://www.youtube.com",
++  "https://m.youtube.com",
++]);
+ const youtube = (value) => {
+   try {
+     const url = new URL(value);
+-    return url.origin === "https://www.youtube.com" ? url : null;
++    return YOUTUBE_ORIGINS.has(url.origin) ? url : null;
+   } catch {
+     return null;
+   }
+ };
++export const isYoutubeOrigin = (value) => Boolean(youtube(value));
+ const videoId = (url) =>
+   url?.pathname === "/watch"
+     ? url.searchParams.get("v")
+diff -ruN '--exclude=.git' '--exclude=node_modules' '--exclude=.env' '--exclude=build' '--exclude=tmp' a/src/subtitle/asr/cacheBackground.test.js b/src/subtitle/asr/cacheBackground.test.js
+--- a/src/subtitle/asr/cacheBackground.test.js	1970-01-01 08:00:00.000000000 +0800
++++ b/src/subtitle/asr/cacheBackground.test.js	2026-12-22 21:37:24.816455606 +0800
+@@ -0,0 +1,14 @@
++import { isYoutubeOrigin } from "./cacheBackground";
++
++describe("ASR cache YouTube origin allowlist", () => {
++  test.each([
++    ["https://www.youtube.com/watch?v=abcdefghijk", true],
++    ["https://m.youtube.com/watch?v=abcdefghijk", true],
++    ["https://music.youtube.com/watch?v=abcdefghijk", false],
++    ["https://www.youtube.com.evil.example/watch?v=abcdefghijk", false],
++    ["http://m.youtube.com/watch?v=abcdefghijk", false],
++    ["not a url", false],
++  ])("allows only desktop and mobile YouTube pages: %s", (url, expected) => {
++    expect(isYoutubeOrigin(url)).toBe(expected);
++  });
++});
+diff -ruN '--exclude=.git' '--exclude=node_modules' '--exclude=.env' '--exclude=build' '--exclude=tmp' a/src/subtitle/youtubeMobile.test.js b/src/subtitle/youtubeMobile.test.js
+--- a/src/subtitle/youtubeMobile.test.js	2026-12-22 22:06:44.032454935 +0800
++++ b/src/subtitle/youtubeMobile.test.js	2026-12-22 22:03:07.476455017 +0800
+@@ -5,7 +5,7 @@
+ } from "./youtubeCaptionSource.js";
+ import { providers } from "./subtitle.js";
+ import { isMatch } from "../libs/utils.js";
+-import { YouTubePlayerUi } from "./youtubePlayerUi.js";
++import { YouTubePlayerUi, findYoutubeCcButton } from "./youtubePlayerUi.js";
+ import { BilingualSubtitleManager } from "./BilingualSubtitleManager.js";
+ import DomManager from "../libs/domManager.js";
+ 
+@@ -34,6 +34,22 @@
+ 
+ const MOBILE_WATCH = "https://m.youtube.com/watch?v=abcdefghijk";
+ const DESKTOP_WATCH = "https://www.youtube.com/watch?v=abcdefghijk";
++const DESKTOP_SHORTS = "https://www.youtube.com/shorts/abcdefghijk";
++const ORIGINAL_LOCATION = window.location;
++const setLocation = (href) => {
++  Object.defineProperty(window, "location", {
++    configurable: true,
++    writable: true,
++    value: new URL(href),
++  });
++};
++const restoreLocation = () => {
++  Object.defineProperty(window, "location", {
++    configurable: true,
++    writable: true,
++    value: ORIGINAL_LOCATION,
++  });
++};
+ 
+ describe("mobile youtube matching", () => {
+   test("providers match desktop and mobile watch pages only", () => {
+@@ -91,6 +107,8 @@
+ });
+ 
+ describe("mobile player UI overlay", () => {
++  beforeAll(() => setLocation(MOBILE_WATCH));
++  afterAll(restoreLocation);
+   beforeEach(() => {
+     document.body.innerHTML = "";
+     DomManager.mockImplementation(({ rootElement }) => ({
+@@ -330,6 +348,16 @@
+       </div>
+     </div>`;
+ 
++  test("finds the native CC button in the sibling mobile control bar", () => {
++    document.body.innerHTML = REAL_MOBILE_DOM;
++    const player = document.querySelector(".html5-video-player");
++    const cc = document.querySelector(".ytmClosedCaptioningButtonButton");
++    cc.setAttribute("aria-pressed", "true");
++    expect(findYoutubeCcButton(player, MOBILE_WATCH)).toBe(cc);
++    // 桌面 URL 不会越出播放器去兄弟控制栏查找，避免误绑其他播放器
++    expect(findYoutubeCcButton(player, DESKTOP_WATCH)).toBeNull();
++  });
++
+   test("real mobile DOM: button lands in top bar left of CC wrapper, no duplicates on resync", () => {
+     document.body.innerHTML = REAL_MOBILE_DOM;
+     const player = document.querySelector(".html5-video-player");
+@@ -523,14 +551,14 @@
+       document.body.innerHTML = REAL_MOBILE_DOM;
+       const player = document.querySelector(".html5-video-player");
+       const video = player.querySelector("video");
+-      // hold2xNoDim 缺省（旧存档无此键）：默认开，同样生效
++      // 显式开启后才会进入常驻去压暗逻辑
+       const ui = new YouTubePlayerUi({
+-        getSetting: () => ({ hideSubtitleButton: false }),
++        getSetting: () => ({ hideSubtitleButton: false, hold2xNoDim: true }),
+         getMenuProps: () => ({}),
+         getVideoEl: () => video,
+       });
+       ui.injectToggleButton(player);
+-      // 常驻去压暗：开关开（缺省）即挂类，样式透明化各层背景，
++      // 常驻去压暗：开关开即挂类，样式透明化各层背景，
+       // 控制层何时显示都不压暗，松手时序不再决定闪不闪
+       expect(
+         document.documentElement.classList.contains("kiss-yt-no-dim")
+@@ -668,6 +696,248 @@
+     ui.removeToggleButton();
+   });
+ 
++  test("pressing on the subtitle overlay does not start hold-to-2x", () => {
++    jest.useFakeTimers();
++    try {
++      document.body.innerHTML = REAL_MOBILE_DOM;
++      const player = document.querySelector(".html5-video-player");
++      const video = player.querySelector("video");
++      const container = document.getElementById("player-container-id");
++      container.insertAdjacentHTML(
++        "beforeend",
++        '<div class="kiss-caption-container"><div class="kiss-caption-window"></div></div>'
++      );
++      const ui = new YouTubePlayerUi({
++        getSetting: () => ({ hideSubtitleButton: false, hold2xNoDim: true }),
++        getMenuProps: () => ({}),
++        getVideoEl: () => video,
++      });
++      ui.injectToggleButton(player);
++      document.querySelector(".kiss-caption-window").dispatchEvent(
++        new MouseEvent("pointerdown", {
++          bubbles: true,
++          cancelable: true,
++          clientX: 120,
++          clientY: 120,
++        })
++      );
++      jest.advanceTimersByTime(320);
++      expect(
++        document.documentElement.classList.contains("kiss-yt-hold-prehide")
++      ).toBe(false);
++      video.playbackRate = 2;
++      video.dispatchEvent(new Event("ratechange"));
++      expect(
++        document.documentElement.classList.contains("kiss-yt-hold-2x")
++      ).toBe(false);
++      document.dispatchEvent(
++        new MouseEvent("pointerup", { bubbles: true, cancelable: true })
++      );
++      ui.removeToggleButton();
++    } finally {
++      jest.useRealTimers();
++    }
++  });
++
++  test("a second finger cannot move or end an active hold-to-2x", () => {
++    jest.useFakeTimers();
++    try {
++      document.body.innerHTML = REAL_MOBILE_DOM;
++      const player = document.querySelector(".html5-video-player");
++      const video = player.querySelector("video");
++      const ui = new YouTubePlayerUi({
++        getSetting: () => ({ hideSubtitleButton: false, hold2xNoDim: true }),
++        getMenuProps: () => ({}),
++        getVideoEl: () => video,
++      });
++      ui.injectToggleButton(player);
++      const pointer = (target, type, id, x = 100, y = 100) => {
++        const event = new MouseEvent(type, {
++          bubbles: true,
++          cancelable: true,
++          clientX: x,
++          clientY: y,
++        });
++        Object.defineProperty(event, "pointerId", { value: id });
++        target.dispatchEvent(event);
++      };
++      const overlay = document.getElementById("player-control-overlay");
++      const prehide = () =>
++        document.documentElement.classList.contains("kiss-yt-hold-prehide");
++      const hold2x = () =>
++        document.documentElement.classList.contains("kiss-yt-hold-2x");
++
++      pointer(overlay, "pointerdown", 11);
++      jest.advanceTimersByTime(320);
++      expect(prehide()).toBe(true);
++      // 第二根手指按下、移动、抬起都不应取消或结束第一根手指的长按
++      pointer(overlay, "pointerdown", 22);
++      pointer(document, "pointermove", 22, 320, 320);
++      pointer(document, "pointerup", 22);
++      expect(prehide()).toBe(true);
++
++      video.playbackRate = 2;
++      video.dispatchEvent(new Event("ratechange"));
++      expect(hold2x()).toBe(true);
++      pointer(document, "pointerup", 22);
++      expect(hold2x()).toBe(true);
++      pointer(document, "pointerup", 11);
++      expect(hold2x()).toBe(false);
++      expect(document.querySelector(".kiss-yt-hold-2x-badge")).toBeNull();
++      ui.removeToggleButton();
++    } finally {
++      jest.useRealTimers();
++    }
++  });
++
++  test("touch events follow the starting touch identifier and ignore other fingers", () => {
++    jest.useFakeTimers();
++    try {
++      document.body.innerHTML = REAL_MOBILE_DOM;
++      const player = document.querySelector(".html5-video-player");
++      const video = player.querySelector("video");
++      const ui = new YouTubePlayerUi({
++        getSetting: () => ({ hideSubtitleButton: false, hold2xNoDim: true }),
++        getMenuProps: () => ({}),
++        getVideoEl: () => video,
++      });
++      ui.injectToggleButton(player);
++      const overlay = document.getElementById("player-control-overlay");
++      const touch = (identifier, x = 100, y = 100) => ({
++        identifier,
++        clientX: x,
++        clientY: y,
++      });
++      const fire = (target, type, touches, changed) => {
++        const event = new Event(type, { bubbles: true, cancelable: true });
++        Object.defineProperty(event, "touches", { value: touches });
++        Object.defineProperty(event, "changedTouches", {
++          value: changed || touches,
++        });
++        target.dispatchEvent(event);
++      };
++      const prehide = () =>
++        document.documentElement.classList.contains("kiss-yt-hold-prehide");
++      const hold2x = () =>
++        document.documentElement.classList.contains("kiss-yt-hold-2x");
++
++      fire(overlay, "touchstart", [touch(11)], [touch(11)]);
++      jest.advanceTimersByTime(320);
++      expect(prehide()).toBe(true);
++      // 第二根手指的 touchstart/move/end 都不影响第一根手指
++      fire(overlay, "touchstart", [touch(11), touch(22)], [touch(22)]);
++      fire(
++        document,
++        "touchmove",
++        [touch(11), touch(22, 320, 320)],
++        [touch(22, 320, 320)]
++      );
++      fire(document, "touchend", [touch(11)], [touch(22)]);
++      expect(prehide()).toBe(true);
++      video.playbackRate = 2;
++      video.dispatchEvent(new Event("ratechange"));
++      expect(hold2x()).toBe(true);
++      fire(document, "touchend", [], [touch(11)]);
++      expect(hold2x()).toBe(false);
++      ui.removeToggleButton();
++    } finally {
++      jest.useRealTimers();
++    }
++  });
++
++  test("hiding the toggle button does not stop hold-to-2x", () => {
++    jest.useFakeTimers();
++    try {
++      document.body.innerHTML = REAL_MOBILE_DOM;
++      const player = document.querySelector(".html5-video-player");
++      const video = player.querySelector("video");
++      const overlay = document.getElementById("player-control-overlay");
++      const makeUi = (hideSubtitleButton) =>
++        new YouTubePlayerUi({
++          getSetting: () => ({ hideSubtitleButton, hold2xNoDim: true }),
++          getMenuProps: () => ({}),
++          getVideoEl: () => video,
++        });
++      const press = () => {
++        video.playbackRate = 1;
++        overlay.dispatchEvent(
++          new MouseEvent("pointerdown", {
++            bubbles: true,
++            cancelable: true,
++            clientX: 100,
++            clientY: 100,
++          })
++        );
++        video.playbackRate = 2;
++        video.dispatchEvent(new Event("ratechange"));
++      };
++      const release = () =>
++        document.dispatchEvent(
++          new MouseEvent("pointerup", { bubbles: true, cancelable: true })
++        );
++      const hold2x = () =>
++        document.documentElement.classList.contains("kiss-yt-hold-2x");
++
++      // 已显示按钮 -> 仅隐藏按钮：长按功能应继续存在
++      let ui = makeUi(false);
++      ui.injectToggleButton(player);
++      expect(document.querySelector(".kiss-subtitle-button")).not.toBeNull();
++      ui.removeToggleButton({ keepHold: true });
++      expect(document.querySelector(".kiss-subtitle-button")).toBeNull();
++      expect(
++        document.documentElement.classList.contains("kiss-yt-no-dim")
++      ).toBe(true);
++      press();
++      expect(hold2x()).toBe(true);
++      release();
++      expect(hold2x()).toBe(false);
++      ui.removeToggleButton();
++
++      // 从开始就隐藏按钮：也不能因此不挂长按监听
++      ui = makeUi(true);
++      ui.injectToggleButton(player);
++      expect(document.querySelector(".kiss-subtitle-button")).toBeNull();
++      expect(
++        document.documentElement.classList.contains("kiss-yt-no-dim")
++      ).toBe(true);
++      press();
++      expect(hold2x()).toBe(true);
++      release();
++      expect(hold2x()).toBe(false);
++      ui.removeToggleButton();
++    } finally {
++      jest.useRealTimers();
++    }
++  });
++
++  test("hold2xNoDim is off by default when the setting is missing", () => {
++    document.body.innerHTML = REAL_MOBILE_DOM;
++    const player = document.querySelector(".html5-video-player");
++    const video = player.querySelector("video");
++    // 旧存档/缺省未设置该键时按默认关闭处理，不挂常驻去压暗类
++    const ui = new YouTubePlayerUi({
++      getSetting: () => ({ hideSubtitleButton: false }),
++      getMenuProps: () => ({}),
++      getVideoEl: () => video,
++    });
++    ui.injectToggleButton(player);
++    expect(document.documentElement.classList.contains("kiss-yt-no-dim")).toBe(
++      false
++    );
++    const overlay = document.getElementById("player-control-overlay");
++    overlay.dispatchEvent(
++      new Event("pointerdown", { bubbles: true, cancelable: true })
++    );
++    video.playbackRate = 2;
++    video.dispatchEvent(new Event("ratechange"));
++    expect(document.documentElement.classList.contains("kiss-yt-hold-2x")).toBe(
++      false
++    );
++    expect(document.querySelector(".kiss-yt-hold-2x-badge")).toBeNull();
++    document.dispatchEvent(new Event("pointerup", { bubbles: true }));
++    ui.removeToggleButton();
++  });
++
+   test("injects KISS button overlay on mobile player and hides native captions", () => {
+     document.body.innerHTML = `
+       <ytm-watch><div id="player">
+@@ -705,6 +975,117 @@
+   });
+ });
+ 
++describe("desktop Shorts UI", () => {
++  beforeAll(() => setLocation(DESKTOP_SHORTS));
++  afterAll(restoreLocation);
++  beforeEach(() => {
++    DomManager.mockImplementation(() => ({
++      destroy: jest.fn(() =>
++        document.getElementById("kiss-subtitle-menus")?.remove()
++      ),
++      hide: jest.fn(),
++      show: jest.fn(),
++      updateProps: jest.fn(),
++    }));
++  });
++
++  test("keeps the original 36px floating button and never applies mobile no-dim", () => {
++    document.body.innerHTML = `
++      <ytd-reel-video-renderer is-active>
++        <div id="shorts-player" class="html5-video-player"><video></video></div>
++      </ytd-reel-video-renderer>`;
++    const player = document.querySelector(".html5-video-player");
++    const ui = new YouTubePlayerUi({
++      getSetting: () => ({ hold2xNoDim: true }),
++      getMenuProps: () => ({}),
++      getVideoEl: () => player.querySelector("video"),
++    });
++    ui.injectToggleButton(player);
++    const controls = player.querySelector(".kiss-subtitle-controls");
++    expect(controls).not.toBeNull();
++    expect(controls.parentElement).toBe(player);
++    expect(controls.style.position).toBe("absolute");
++    expect(controls.style.bottom).toBe("48px");
++    expect(controls.style.right).toBe("12px");
++    expect(controls.style.height).toBe("36px");
++    expect(controls.style.zIndex).toBe("60");
++    // 桌面 Shorts 不应套用手机端的 40px 按钮和常驻去压暗
++    expect(controls.querySelector(".kiss-subtitle-button").style.width).toBe(
++      ""
++    );
++    expect(document.documentElement.classList.contains("kiss-yt-no-dim")).toBe(
++      false
++    );
++    expect(document.getElementById("kiss-youtube-hold-2x-style")).toBeNull();
++    ui.removeToggleButton();
++    expect(player.querySelector(".kiss-subtitle-button")).toBeNull();
++  });
++
++  test("does not attach mobile hold or no-dim when the button is hidden", () => {
++    document.body.innerHTML = `
++      <ytd-reel-video-renderer is-active>
++        <div id="shorts-player" class="html5-video-player"><video></video></div>
++      </ytd-reel-video-renderer>`;
++    const player = document.querySelector(".html5-video-player");
++    const video = player.querySelector("video");
++    const ui = new YouTubePlayerUi({
++      getSetting: () => ({ hideSubtitleButton: true, hold2xNoDim: true }),
++      getMenuProps: () => ({}),
++      getVideoEl: () => video,
++    });
++    ui.injectToggleButton(player);
++    expect(player.querySelector(".kiss-subtitle-button")).toBeNull();
++    expect(document.documentElement.classList.contains("kiss-yt-no-dim")).toBe(
++      false
++    );
++    expect(document.getElementById("kiss-youtube-hold-2x-style")).toBeNull();
++    player.dispatchEvent(
++      new MouseEvent("pointerdown", {
++        bubbles: true,
++        cancelable: true,
++        clientX: 100,
++        clientY: 100,
++      })
++    );
++    video.playbackRate = 2;
++    video.dispatchEvent(new Event("ratechange"));
++    expect(document.documentElement.classList.contains("kiss-yt-hold-2x")).toBe(
++      false
++    );
++    ui.removeToggleButton();
++  });
++
++  test("reuses the detached floating button instead of leaking the old menu", () => {
++    document.body.innerHTML = `
++      <ytd-reel-video-renderer is-active>
++        <div id="shorts-player" class="html5-video-player"><video></video></div>
++      </ytd-reel-video-renderer>`;
++    const player = document.querySelector(".html5-video-player");
++    const ui = new YouTubePlayerUi({
++      getSetting: () => ({ hold2xNoDim: true }),
++      getMenuProps: () => ({}),
++      getVideoEl: () => player.querySelector("video"),
++    });
++    DomManager.mockClear();
++    ui.injectToggleButton(player);
++    const controls = player.querySelector(".kiss-subtitle-controls");
++    const button = player.querySelector(".kiss-subtitle-button");
++    expect(controls).not.toBeNull();
++    expect(DomManager).toHaveBeenCalledTimes(1);
++    controls.remove();
++    ui.injectToggleButton(player);
++    expect(player.querySelector(".kiss-subtitle-controls")).toBe(controls);
++    expect(player.querySelector(".kiss-subtitle-button")).toBe(button);
++    expect(DomManager).toHaveBeenCalledTimes(1);
++    expect(controls.style.position).toBe("absolute");
++    expect(controls.style.bottom).toBe("48px");
++    expect(controls.style.right).toBe("12px");
++    expect(controls.style.height).toBe("36px");
++    expect(controls.style.zIndex).toBe("60");
++    ui.removeToggleButton();
++  });
++});
++
+ describe("bilingual overlay on mobile DOM", () => {
+   test("mounts caption container over mobile player with bottom position", () => {
+     document.body.innerHTML = `
+diff -ruN '--exclude=.git' '--exclude=node_modules' '--exclude=.env' '--exclude=build' '--exclude=tmp' a/src/subtitle/youtubePlayerUi.js b/src/subtitle/youtubePlayerUi.js
+--- a/src/subtitle/youtubePlayerUi.js	2026-12-22 22:06:44.032454935 +0800
++++ b/src/subtitle/youtubePlayerUi.js	2026-12-22 22:02:56.400455021 +0800
+@@ -2,6 +2,7 @@
+ import DomManager from "../libs/domManager.js";
+ import { createLogoSVG } from "../libs/svg.js";
+ import { Menus } from "./Menus.js";
++import { isMobileYoutube } from "./youtubeCaptionSource";
+ import {
+   retainFocusModality,
+   releaseFocusModality,
+@@ -24,6 +25,28 @@
+ // Subtitles/CC 字样兜底，找不到时 provider 按无 CC 按钮处理。
+ export const YT_SUBTITLE_BUTTON_SELECTOR =
+   'button.ytp-subtitles-button, button.ytmClosedCaptioningButtonButton, button[aria-label*="Subtitles/CC" i], button[aria-label*="字幕"], button[aria-label*="Captions" i]';
++
++/**
++ * 查找原生 CC 按钮。桌面版 CC 在播放器内部；手机版的控制栏是播放器的
++ * 兄弟节点，需上溯到 #player-container-id/.player-container/ytm-watch 后
++ * 再到控制栏内查找，不能只在 player 内 querySelector。
++ *
++ * @param {Element|null} player YouTube 播放器节点。
++ * @param {string} [href] 当前页面地址（测试可直接传入）。
++ * @returns {HTMLElement|null}
++ */
++export function findYoutubeCcButton(player, href = window.location.href) {
++  if (!player) return null;
++  const own = player.querySelector(YT_SUBTITLE_BUTTON_SELECTOR);
++  if (own) return own;
++  if (!isMobileYoutube(href)) return null;
++  for (let node = player.parentElement; node; node = node.parentElement) {
++    if (node.matches?.("#player-container-id, .player-container, ytm-watch")) {
++      return node.querySelector(YT_SUBTITLE_BUTTON_SELECTOR);
++    }
++  }
++  return null;
++}
+ // 手机版顶部控制栏实测结构（m.youtube.com，2025-08 前端）：
+ // #player-container-id > #player-control-container > ytm-custom-control >
+ // ytm-watch-player-controls > #player-control-overlay >
+@@ -125,6 +148,8 @@
+   // 一起调出，遮挡画面（真机反馈）。识别到「手指按住期间倍速跳到
+   // 2x」后隐藏该层内容、只留自绘 2x 胶囊标志（同 App），松手恢复。
+   #holdPointer = false;
++  #holdPointerId = null;
++  #holdPointerKind = null;
+   #holdRateBefore = null;
+   #holdPrehide = false;
+   #holdPrehideTimer = null;
+@@ -493,25 +518,77 @@
+     }
+   }
+ 
+-  // 按住起点：只认播放器区域内的触摸，且排除 KISS 按钮/菜单自身，
+-  // 避免点菜单时误判。记录按住前的倍速，用于区分长按临时 2x 与
+-  // 用户在设置里常设的 2x（常设 2x 时点按调控制栏不受影响）。
++  // 当前手势对应的触点坐标：pointer 事件直接用事件本身，touch 事件按
++  // 记录的 identifier 找对应触点，避免多指时取错手指。
++  #holdPoint(event) {
++    if (this.#holdPointerKind !== "touch") return event;
++    for (const list of [event.changedTouches, event.touches]) {
++      if (!list) continue;
++      for (const touch of list) {
++        if (
++          this.#holdPointerId === null ||
++          touch.identifier === this.#holdPointerId
++        )
++          return touch;
++      }
++    }
++    return null;
++  }
++
++  // 只接受触发本次长按的那根手指的事件；第二根手指抬起/移动不能结束
++  // 或取消第一根手指的长按状态。
++  #holdEventMatches(event) {
++    if (!this.#holdPointer) return false;
++    if (this.#holdPointerKind === "pointer") {
++      if (!event.type?.startsWith("pointer")) return false;
++      if (this.#holdPointerId === null) return event.pointerId === undefined;
++      return event.pointerId === this.#holdPointerId;
++    }
++    if (this.#holdPointerKind === "touch") {
++      if (!event.type?.startsWith("touch")) return false;
++      if (this.#holdPointerId === null) return true;
++      const changed = event.changedTouches
++        ? Array.from(event.changedTouches)
++        : [];
++      if (changed.length)
++        return changed.some(
++          (touch) => touch.identifier === this.#holdPointerId
++        );
++      const touches = event.touches ? Array.from(event.touches) : [];
++      return touches.some((touch) => touch.identifier === this.#holdPointerId);
++    }
++    return false;
++  }
++
++  // 按住起点：只认播放器区域内、且不属于 KISS 浮层/控件的触摸；记录当前
++  // 指针（pointerId 或 touch identifier）以便多指时只跟随真正触发长按的
++  // 那根手指。记录按住前的倍速，用于区分长按临时 2x 与常设 2x。
+   #onHoldPointerDown = (event) => {
++    // 开关默认关（大设置「长按倍速不压暗」），只有用户明确开启才生效；
++    // 旧存档缺少该键（undefined）按默认关闭处理。
++    if (this.#getSetting().hold2xNoDim !== true) return;
++    if (this.#placement === "desktop" || this.#holdPointer) return;
+     // 松手保持隐藏期间用户新点按（想调出控制栏）：立即恢复，
+-    // 不能让保持隐藏挡住这次点按的控制栏显示。
++    // 不能让保持隐藏挡住这次点按的控制栏显示。已有手势按住时不打断。
+     if (this.#holdReleaseTimer) this.#endHoldRelease();
+-    // 开关默认开（大设置「长按倍速不压暗」，用户要求）：旧存档
+-    // 缺少该键（undefined）视为开，只有明确存了 false（用户手动
+-    // 关）才不生效，默认值变更不覆盖已手动关的用户。
+-    if (this.#getSetting().hold2xNoDim === false) return;
+-    if (this.#placement === "desktop" || this.#holdPointer) return;
+     const target = event.target;
+     if (!(target instanceof Element)) return;
+-    if (target.closest(".kiss-subtitle-controls, #kiss-subtitle-menus")) return;
++    if (
++      target.closest(
++        ".kiss-subtitle-controls, #kiss-subtitle-menus, .kiss-caption-container, .kiss-caption-window"
++      )
++    )
++      return;
+     const container =
+       document.getElementById("player-container-id") || this.#playerEl();
+     if (!container?.contains(target)) return;
++    const isTouch = event.type === "touchstart";
++    const initialTouch = isTouch ? event.changedTouches?.[0] : null;
+     this.#holdPointer = true;
++    this.#holdPointerKind = isTouch ? "touch" : "pointer";
++    this.#holdPointerId = isTouch
++      ? (initialTouch?.identifier ?? null)
++      : (event.pointerId ?? null);
+     this.#holdRateBefore = this.#getVideoEl()?.playbackRate ?? null;
+     // 预隐藏只针对视频画面区的长按：按下点落在按钮/进度条/顶部栏/
+     // 底部操作区时不预隐藏，否则拖进度条、按住按钮时控制层会被
+@@ -524,9 +601,9 @@
+       )
+     )
+       return;
+-    const point = event.touches?.[0] || event;
+-    this.#holdStartX = point.clientX ?? null;
+-    this.#holdStartY = point.clientY ?? null;
++    const point = this.#holdPoint(event);
++    this.#holdStartX = point?.clientX ?? null;
++    this.#holdStartY = point?.clientY ?? null;
+     // 样式提前注入：预隐藏/正式隐藏时只需切 class，不再临时建
+     // style 节点，少一帧样式重算。
+     this.#ensureHoldStyle();
+@@ -543,10 +620,11 @@
+   // 按住期间移动：超过阈值视为拖动/滑动，取消预隐藏（已进 2x
+   // 时不取消，YouTube 长按倍速中手指滑动仍保持倍速）。
+   #onHoldPointerMove = (event) => {
+-    if (!this.#holdPointer || this.#hold2xActive) return;
++    if (!this.#holdEventMatches(event) || this.#hold2xActive) return;
+     if (this.#holdStartX === null || this.#holdStartY === null) return;
+-    const point = event.touches?.[0] || event;
+-    if (point.clientX === undefined || point.clientY === undefined) return;
++    const point = this.#holdPoint(event);
++    if (!point || point.clientX === undefined || point.clientY === undefined)
++      return;
+     if (
+       Math.hypot(
+         point.clientX - this.#holdStartX,
+@@ -559,9 +637,13 @@
+     }
+   };
+ 
+-  #onHoldPointerUp = () => {
++  #onHoldPointerUp = (event) => {
++    // 只允许触发本次长按的那根手指结束长按；其他手指抬起不改变状态。
++    if (!this.#holdEventMatches(event)) return;
+     const was2x = this.#hold2xActive;
+     this.#holdPointer = false;
++    this.#holdPointerId = null;
++    this.#holdPointerKind = null;
+     this.#holdRateBefore = null;
+     this.#holdStartX = null;
+     this.#holdStartY = null;
+@@ -636,13 +718,22 @@
+   // 恢复原生。provider 每秒同步调用 #watchHold2x 时一并同步，
+   // 设置页改开关后最多约 1 秒生效，无需刷新。
+   #syncNoDim() {
+-    const enabled = this.#getSetting().hold2xNoDim !== false;
++    const enabled = this.#getSetting().hold2xNoDim === true;
+     if (enabled) this.#ensureHoldStyle();
+     document.documentElement.classList.toggle(YT_NO_DIM_CLASS, enabled);
+     if (!enabled) {
+       this.#endHoldRelease();
+       this.#setHoldPrehide(false);
+       this.#setHold2x(false);
++      // 关闭开关时如果正好按着，清掉手势状态，避免重新打开后沿用旧指针。
++      clearTimeout(this.#holdPrehideTimer);
++      this.#holdPrehideTimer = null;
++      this.#holdPointer = false;
++      this.#holdPointerId = null;
++      this.#holdPointerKind = null;
++      this.#holdRateBefore = null;
++      this.#holdStartX = null;
++      this.#holdStartY = null;
+     }
+   }
+ 
+@@ -811,6 +902,8 @@
+     this.#holdVideoEl?.removeEventListener("ratechange", this.#onRateChange);
+     this.#holdVideoEl = null;
+     this.#holdPointer = false;
++    this.#holdPointerId = null;
++    this.#holdPointerKind = null;
+     this.#holdRateBefore = null;
+     this.#holdStartX = null;
+     this.#holdStartY = null;
+@@ -823,23 +916,30 @@
+   }
+ 
+   injectToggleButton(ytControls) {
++    // 长按 2 倍速不压暗属于播放器能力，必须独立于 KISS 按钮是否显示：
++    // hideSubtitleButton=true 时仍要挂监听；只有手机版才启用，桌面 Shorts
++    // 不能被误判为移动端。
++    const mobile = isMobileYoutube();
++    if (mobile) this.#watchHold2x();
+     if (this.#getSetting().hideSubtitleButton === true || !ytControls) {
+       return;
+     }
+-    const desktop = ytControls.matches(CONTROLS_SELECTOR);
+-    if (!desktop) this.#watchHold2x();
++    // 桌面 Shorts 传入的也是 .html5-video-player，但没有桌面右侧控制栏；
++    // 它应走原来的桌面 Shorts 悬浮按钮路径，而不是移动端查找/去压暗逻辑。
++    const desktopControls = ytControls.matches(CONTROLS_SELECTOR);
++    const desktopShorts = !mobile && !desktopControls;
+     // 已注入按钮可能在顶部栏里（播放器外层），不能只在 ytControls 内找，
+     // 否则每秒同步都会重复创建。优先认本实例持有的按钮节点。
+     const existing =
+       (this.#toggleButton?.isConnected ? this.#toggleButton : null) ||
+       ytControls.querySelector(".kiss-subtitle-button") ||
+-      (!desktop
++      (!mobile
+         ? this.#mobileSearchRoot(ytControls).querySelector(
+             ".kiss-subtitle-button"
+           )
+         : null);
+     if (existing) {
+-      if (!desktop) {
++      if (mobile) {
+         const kissControls = existing.closest(".kiss-subtitle-controls");
+         const anchor = this.#mobileTopBarAnchor(ytControls);
+         // 浮动落位后顶部栏出现则迁移；顶部栏被播放器重建冲掉按钮
+@@ -854,18 +954,41 @@
+       }
+       return;
+     }
+-    if (!desktop && this.#toggleButton) {
++    if (this.#toggleButton) {
+       // 按钮节点已被播放器重建移除（isConnected=false）：复用原容器
+-      // 重新落位，保留菜单挂载与事件，不重复创建。
++      // 重新落位，保留菜单挂载与事件，不重复创建。桌面（含 Shorts）同样
++      // 复用，避免重建时覆盖 #menuManager 导致旧菜单实例/React 根泄漏。
+       const kissControls = this.#toggleButton.closest(
+         ".kiss-subtitle-controls"
+       );
+       if (kissControls) {
+-        this.#placeKissControls(
+-          kissControls,
+-          ytControls,
+-          this.#mobileTopBarAnchor(ytControls)
+-        );
++        if (mobile) {
++          this.#placeKissControls(
++            kissControls,
++            ytControls,
++            this.#mobileTopBarAnchor(ytControls)
++          );
++        } else {
++          // 桌面落点：普通控制栏高度撑满；Shorts 恢复 36px 右下悬浮。
++          if (desktopShorts) {
++            Object.assign(kissControls.style, {
++              position: "absolute",
++              bottom: "48px",
++              right: "12px",
++              height: "36px",
++              zIndex: 60,
++            });
++          } else {
++            Object.assign(kissControls.style, {
++              height: "100%",
++              position: "relative",
++              bottom: "",
++              right: "",
++              zIndex: "",
++            });
++          }
++          ytControls.prepend(kissControls);
++        }
+         return;
+       }
+     }
+@@ -876,14 +999,24 @@
+       height: "100%",
+       position: "relative",
+     });
+-    // 无桌面控制栏时（手机版/Shorts）：优先插到顶部控制栏 CC 左侧同排
+-    // （跟随控制栏显隐、不遮字幕）；找不到控制栏才浮右下角兜底。
+-    const anchor = desktop ? null : this.#mobileTopBarAnchor(ytControls);
+-    if (desktop) this.#placement = "desktop";
++    if (desktopShorts) {
++      // 恢复基线桌面 Shorts 的右下角 36px 悬浮按钮行为。
++      Object.assign(kissControls.style, {
++        position: "absolute",
++        bottom: "48px",
++        right: "12px",
++        height: "36px",
++        zIndex: 60,
++      });
++    }
++    // 手机版优先插到顶部控制栏 CC 左侧同排（跟随控制栏显隐、不遮字幕），
++    // 找不到控制栏才浮右下角兜底；桌面 Shorts 直接在播放器右下角悬浮。
++    const anchor = mobile ? this.#mobileTopBarAnchor(ytControls) : null;
++    if (!mobile) this.#placement = "desktop";
+ 
+     const toggleButton = document.createElement("button");
+     toggleButton.className = "ytp-button kiss-subtitle-button";
+-    if (!desktop) {
++    if (mobile) {
+       // 手机触控目标 40px；顶部栏里用半透明底衬与 CC/齿轮同排协调，
+       // 浮动兜底时同样加底衬避免与画面混在一起。
+       Object.assign(toggleButton.style, {
+@@ -971,17 +1104,20 @@
+       if (player) this.#resizeObserver.observe(player);
+     }
+ 
+-    if (desktop) ytControls.prepend(kissControls);
+-    else this.#placeKissControls(kissControls, ytControls, anchor);
++    if (mobile) this.#placeKissControls(kissControls, ytControls, anchor);
++    else ytControls.prepend(kissControls);
+   }
+ 
+   /**
+    * 移除已注入的字幕菜单按钮并销毁对应菜单挂载实例。
+    *
++   * @param {object} [options] 移除选项。
++   * @param {boolean} [options.keepHold=false] 仅隐藏按钮时保留长按 2x 的文档监听；
++   * 只有导航/销毁等真正需要停止功能时传 false。
+    * @returns {void}
+    */
+-  removeToggleButton() {
+-    this.#unwatchHold2x();
++  removeToggleButton({ keepHold = false } = {}) {
++    if (!keepHold) this.#unwatchHold2x();
+     clearTimeout(this.#notificationTimeout);
+     this.resetTaskFeedback();
+     this.#topContainer?.remove();
+diff -ruN '--exclude=.git' '--exclude=node_modules' '--exclude=.env' '--exclude=build' '--exclude=tmp' a/src/views/Options/Subtitle.js b/src/views/Options/Subtitle.js
+--- a/src/views/Options/Subtitle.js	2026-12-22 22:06:44.056454935 +0800
++++ b/src/views/Options/Subtitle.js	2026-12-22 23:55:24.528452447 +0800
+@@ -560,7 +560,7 @@
+     showList = OPT_ENHANCE_MOBILE_OFF,
+     skipAd = false,
+     aiContextSlug = "-",
+-    hold2xNoDim = true,
++    hold2xNoDim = false,
+     segPromptMode = PROMPT_MODE_FOLLOW_API,
+     segPromptSlug,
+     windowStyle,
+@@ -885,7 +885,7 @@
+                 }
+               />
+             </SettingsRow>
+-            {/* 手机版长按 2 倍速不压暗：放靠前位置方便找到，默认开 */}
++            {/* 手机版长按 2 倍速不压暗：默认关闭 */}
+             <SettingsRow label={i18n("hold_2x_no_dim")}>
+               <SettingsSwitch
+                 checked={hold2xNoDim}
